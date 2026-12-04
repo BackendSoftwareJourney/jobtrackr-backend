@@ -366,6 +366,97 @@ On pushes and pull requests to `main`, GitHub Actions:
 
 The tests use an in-memory database, so the workflow does not require SQL Server or repository secrets.
 
+## Local Run Options
+
+### Without Docker
+
+Follow Local Environment Setup below to configure your local SQL Server connection, JWT User Secret, and HTTPS certificate. Run from the repository root in a fresh PowerShell window without leftover container connection overrides:
+
+```powershell
+dotnet restore JobTrackr.slnx
+dotnet ef database update --project src\JobTrackr.Infrastructure --startup-project src\JobTrackr.Api -- --environment Development
+dotnet run --project src\JobTrackr.Api --launch-profile https
+```
+
+Continue after each command succeeds. Open the HTTPS address printed by the API, normally https://localhost:7024, then /health and /swagger/index.html.
+
+### With Docker Compose
+
+Install Docker Desktop with the Linux engine. The .NET SDK and matching EF CLI are also needed on Windows to apply migrations. This local setup uses SQL Server Developer edition.
+
+Run from the repository root in one dedicated PowerShell window. Enter the password originally used for this Compose database volume, or choose a strong password if it has never been initialized. Avoid double quotes in this connection-string example. Supplying a new environment value does not reset an existing SQL login.
+
+```powershell
+$sqlCredential = Get-Credential -UserName 'sa' -Message 'Local Compose SQL password'
+if ($null -eq $sqlCredential) { throw 'Password entry cancelled.' }
+$env:MSSQL_SA_PASSWORD = $sqlCredential.GetNetworkCredential().Password
+Remove-Variable sqlCredential
+
+$keyBytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try {
+    $rng.GetBytes($keyBytes)
+    $env:Jwt__Key = [Convert]::ToBase64String($keyBytes)
+}
+finally {
+    $rng.Dispose()
+    Remove-Variable keyBytes, rng
+}
+
+docker compose config --quiet
+if ($LASTEXITCODE -ne 0) { throw 'Compose configuration is invalid.' }
+docker compose up -d db
+if ($LASTEXITCODE -ne 0) { throw 'Could not start SQL Server.' }
+```
+
+Check SQL readiness before continuing:
+
+```powershell
+@('SELECT 1 AS Ready;', 'GO') | docker compose exec -T db sh -c 'SQLCMDPASSWORD=$MSSQL_SA_PASSWORD exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b'
+```
+
+Expect 1. If SQL is still initializing, inspect docker compose logs --tail 50 db and retry. Then apply existing migrations through the Windows host port and start the API:
+
+```powershell
+$env:DOTNET_ENVIRONMENT = 'Development'
+$env:ASPNETCORE_ENVIRONMENT = 'Development'
+$env:SeedData__Enabled = 'false'
+$env:ConnectionStrings__DefaultConnection = 'Server=127.0.0.1,14333;Database=JobTrackrCompose;User ID=sa;Password="{0}";Encrypt=True;TrustServerCertificate=True' -f $env:MSSQL_SA_PASSWORD
+
+dotnet ef database update --project src\JobTrackr.Infrastructure --startup-project src\JobTrackr.Api -- --environment Development
+if ($LASTEXITCODE -ne 0) { throw 'Migration failed.' }
+docker compose up -d --build api
+if ($LASTEXITCODE -ne 0) { throw 'Could not start API.' }
+docker compose ps
+docker compose logs --tail 50 api
+curl.exe --noproxy '*' --max-time 10 -i http://127.0.0.1:8156/health
+```
+
+Expect 200 with Healthy. Open http://127.0.0.1:8156/swagger/index.html. If the first request arrives before startup completes, check logs and retry once the API is listening.
+
+| Client | Destination |
+|---|---|
+| Windows browser / HTTP client | http://127.0.0.1:8156 |
+| API container listener | Port 8080 |
+| Windows SSMS / EF CLI | 127.0.0.1,14333 |
+| API connection to SQL Server | db,1433 |
+
+The Windows environment connection is for EF CLI; Compose explicitly gives the API its separate db,1433 connection to JobTrackrCompose. Ports are loopback-only. Development enables Swagger and seeding is disabled. The HTTP-only exercise may log an HTTPS redirect-port warning. This is local development configuration, not public deployment configuration.
+
+Health is a basic application check. Verify database-backed behavior separately by registering, logging in, creating a task, and retrieving it after an API restart.
+
+### Stop and Preserve SQL Data
+
+```powershell
+docker compose down
+if ($LASTEXITCODE -ne 0) { throw 'Shutdown failed.' }
+Remove-Item Env:Jwt__Key, Env:MSSQL_SA_PASSWORD, Env:ConnectionStrings__DefaultConnection -ErrorAction SilentlyContinue
+```
+
+Close the dedicated PowerShell window afterward. Keep the named sql_data volume and use the same Compose project directory on later runs. Do not add -v to down unless you intend to delete the database.
+
+Keep the SQL password securely for subsequent sessions. Recreating the API with a new JWT signing key invalidates earlier tokens. Do not commit passwords, keys, credential exports, or resolved Compose configuration. Plain docker compose config can display resolved secrets; use --quiet for validation. People with Docker access can inspect container environment values.
+
 ## Local Environment Setup
 
 ### Prerequisites
