@@ -10,11 +10,13 @@ namespace JobTrackr.Api.Controllers
     [ApiController]
     public class AuthController : ControllerBase
     {
+        private readonly ILogger<AuthController> _logger;
         private readonly IAuthService _authService;
 
-        public AuthController(IAuthService authService)
+        public AuthController(IAuthService authService, ILogger<AuthController> logger)
         {
             _authService = authService;
+            _logger = logger;
         }
 
         [HttpPost("register")]
@@ -23,6 +25,8 @@ namespace JobTrackr.Api.Controllers
             try
             {
                 var response = await _authService.RegisterAsync(request);
+
+                _logger.LogInformation("User {UserId} registered", response.UserId);
 
                 return Ok(response);
             }
@@ -45,10 +49,14 @@ namespace JobTrackr.Api.Controllers
             {
                 var response = await _authService.LoginAsync(request);
 
+                _logger.LogInformation("User {UserId} logged in", response.UserId);
+
                 return Ok(response);
             }
             catch (ArgumentException ex)
             {
+                _logger.LogInformation("Login rejected");
+
                 return Problem(
                     statusCode: StatusCodes.Status400BadRequest,
                     title: "Bad Request",

@@ -11,11 +11,13 @@ namespace JobTrackr.Api.Controllers
     [Authorize]
     public class TasksController : ControllerBase
     {
+        private readonly ILogger<TasksController> _logger;
         private readonly ITaskService _taskService;
 
-        public TasksController(ITaskService taskService)
+        public TasksController(ITaskService taskService, ILogger<TasksController> logger)
         {
             _taskService = taskService;
+            _logger = logger;
         }
 
         /// <summary>
@@ -86,6 +88,11 @@ namespace JobTrackr.Api.Controllers
 
                 var response = await _taskService.CreateAsync(request, currentUserId.Value);
 
+                _logger.LogInformation(
+                    "Task {TaskId} created for user {UserId}",
+                    response.Id,
+                    currentUserId.Value);
+
                 return CreatedAtAction(nameof(GetById), new { id = response.Id }, response);
             }
             catch (ArgumentException ex)
@@ -149,6 +156,11 @@ namespace JobTrackr.Api.Controllers
                     title: "Not Found",
                     detail: ErrorMessages.TaskNotFound);
             }
+
+            _logger.LogInformation(
+                "Task {TaskId} deleted by user {UserId}",
+                id,
+                currentUserId.Value);
 
             return NoContent();
         }
